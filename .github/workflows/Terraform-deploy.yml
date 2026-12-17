@@ -46,7 +46,7 @@ jobs:
             .event == "workflow_dispatch" and
             .status == "completed" and
             .conclusion == "success" and
-            (.path | split("@")[0] == ".github/workflows/terraform_plan.yml")
+            (.path | split("@")[0] == ".github/workflows/Terraform_plan.yml")
           ' plan-run.json > /dev/null || {
             echo "Invalid or unsuccessful Terraform Plan run."
             cat plan-run.json
