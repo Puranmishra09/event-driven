@@ -32,6 +32,9 @@ module "iam" {
 
 module "lambda" {
   source                  = "./modules/lambda"
+  orders_source_dir        = "${path.root}/../application/orders"
+  inventory_source_dir     = "${path.root}/../application/inventory"
+  notifications_source_dir = "${path.root}/../application/notifications"
   name                    = local.name
   execution_role_arns     = module.iam.execution_role_arns
   orders_table_name       = module.dynamodb.table_name
