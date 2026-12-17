@@ -6,14 +6,13 @@ variable "inventory_queue_arn" { type = string }
 variable "notification_queue_arn" { type = string }
 
 variable "orders_source_dir" {
-  type    = string
-  default = "${path.root}/../application/orders"
+  type = string
 }
+
 variable "inventory_source_dir" {
-  type    = string
-  default = "${path.root}/../application/inventory"
+  type = string
 }
+
 variable "notifications_source_dir" {
-  type    = string
-  default = "${path.root}/../application/notifications"
+  type = string
 }
