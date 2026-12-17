@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       plan_run_id:
-        description: "GitHub Actions run ID that generated the Terraform plan"
+        description: "Successful Terraform Plan GitHub Actions Run ID"
         required: true
         type: string
 
@@ -20,53 +20,81 @@ concurrency:
 
 jobs:
   deploy:
-    name: Terraform Apply
-    if: github.ref == 'refs/heads/main'
+    name: Terraform Deploy
     runs-on: ubuntu-latest
     environment: production
 
     steps:
-      - name: Verify plan run
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Terraform Plan run
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN_RUN_ID: ${{ inputs.plan_run_id }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          gh api "repos/$REPOSITORY/actions/runs/$PLAN_RUN_ID" \
-            --jq 'select(
-              .head_branch == "main" and
-              .event == "workflow_dispatch" and
-              .status == "completed" and
-              .conclusion == "success" and
-              .path == ".github/workflows/terraform-plan.yml"
-            )' > plan-run.json
+          set -euo pipefail
 
-          test -s plan-run.json || {
+          echo "Validating Terraform Plan run: $PLAN_RUN_ID"
+
+          gh api "repos/$REPOSITORY/actions/runs/$PLAN_RUN_ID" \
+            > plan-run.json
+
+          jq -e '
+            .head_branch == "main" and
+            .event == "workflow_dispatch" and
+            .status == "completed" and
+            .conclusion == "success" and
+            (.path | split("@")[0] == ".github/workflows/terraform-plan.yml")
+          ' plan-run.json > /dev/null || {
             echo "Invalid or unsuccessful Terraform Plan run."
+            cat plan-run.json
             exit 1
           }
 
           echo "PLAN_SHA=$(jq -r '.head_sha' plan-run.json)" >> "$GITHUB_ENV"
 
-      - name: Checkout exact planned commit
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.PLAN_SHA }}
+          echo "Terraform Plan run validated successfully."
 
-      - name: Download Terraform Plan
+      - name: Verify source commit
+        run: |
+          if [ "$GITHUB_SHA" != "$PLAN_SHA" ]; then
+            echo "ERROR: Repository has changed since Terraform Plan."
+            echo "Plan commit: $PLAN_SHA"
+            echo "Deploy commit: $GITHUB_SHA"
+            exit 1
+          fi
+
+          echo "Source commit matches Terraform Plan."
+
+      - name: Download Terraform Plan artifact
         uses: actions/download-artifact@v4
         with:
           name: terraform-plan
-          path: terraform
+          run-id: ${{ inputs.plan_run_id }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.plan_run_id }}
+          path: terraform
+
+      - name: Verify Terraform Plan file
+        working-directory: terraform
+        run: |
+          if [ ! -s tfplan ]; then
+            echo "ERROR: Terraform plan file is missing or empty."
+            exit 1
+          fi
+
+          echo "Terraform plan file found."
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
@@ -75,8 +103,12 @@ jobs:
 
       - name: Terraform Init
         working-directory: terraform
-        run: terraform init
+        run: terraform init -reconfigure
 
       - name: Terraform Apply
         working-directory: terraform
         run: terraform apply -auto-approve tfplan
+
+      - name: Terraform Outputs
+        working-directory: terraform
+        run: terraform output
