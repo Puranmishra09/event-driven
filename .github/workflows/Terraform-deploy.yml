@@ -104,6 +104,21 @@ jobs:
       - name: Terraform Init
         working-directory: terraform
         run: terraform init -reconfigure
+        
+      - name: Package Lambda functions
+        run: |
+          cd application
+
+          mkdir -p ../terraform/modules/lambda
+
+          cd orders
+          zip -r ../../terraform/modules/lambda/orders.zip .
+
+          cd ../inventory
+          zip -r ../../terraform/modules/lambda/inventory.zip .
+
+          cd ../notifications
+          zip -r ../../terraform/modules/lambda/notifications.zip .
 
       - name: Terraform Apply
         working-directory: terraform
