@@ -1,127 +1,90 @@
 
-name: Application Deploy
+deploy_lambda() {
+  local FUNCTION_NAME="$1"
+  local SOURCE_DIR="$2"
+  local SOURCE_PATH="${GITHUB_WORKSPACE}/${SOURCE_DIR}"
+  local PACKAGE_DIR="${RUNNER_TEMP}/${FUNCTION_NAME}"
+  local ZIP_FILE="${RUNNER_TEMP}/${FUNCTION_NAME}.zip"
 
-on:
-  workflow_dispatch:
+  echo "========================================"
+  echo "Packaging Lambda: ${FUNCTION_NAME}"
+  echo "Source directory: ${SOURCE_PATH}"
+  echo "========================================"
 
-permissions:
-  id-token: write
-  contents: read
+  # Validate source directory
+  if [ ! -d "$SOURCE_PATH" ]; then
+    echo "ERROR: Source directory not found: $SOURCE_PATH"
+    exit 1
+  fi
 
-concurrency:
-  group: lambda-application-deployment
-  cancel-in-progress: false
+  # Prepare clean package directory
+  rm -rf "$PACKAGE_DIR" "$ZIP_FILE"
+  mkdir -p "$PACKAGE_DIR"
 
-jobs:
-  deploy:
-    name: Deploy Python Lambda Functions
-    runs-on: ubuntu-latest
+  # Install Python dependencies if requirements.txt exists
+  if [ -f "$SOURCE_PATH/requirements.txt" ]; then
+    echo "Installing Python dependencies..."
 
-    if: github.ref == 'refs/heads/main'
+    python -m pip install \
+      --upgrade \
+      -r "$SOURCE_PATH/requirements.txt" \
+      -t "$PACKAGE_DIR"
+  else
+    echo "No requirements.txt found. Skipping dependency installation."
+  fi
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+  # Copy Lambda source code
+  echo "Copying application source files..."
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: us-east-1
+  cp -a "$SOURCE_PATH"/. "$PACKAGE_DIR"/
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+  # Remove dependency manifest from deployment package
+  rm -f "$PACKAGE_DIR/requirements.txt"
 
-      - name: Package and deploy Lambda functions
-        shell: bash
-        run: |
-          set -euo pipefail
+  # Create ZIP package without changing the workflow directory
+  echo "Creating deployment ZIP..."
 
-          deploy_lambda() {
-            FUNCTION_NAME="$1"
-            SOURCE_DIR="$2"
-            PACKAGE_DIR="$RUNNER_TEMP/$FUNCTION_NAME"
-            ZIP_FILE="$RUNNER_TEMP/$FUNCTION_NAME.zip"
+  (
+    cd "$PACKAGE_DIR"
+    zip -qr "$ZIP_FILE" .
+  )
 
-            echo "Packaging $FUNCTION_NAME"
+  if [ ! -s "$ZIP_FILE" ]; then
+    echo "ERROR: ZIP package creation failed."
+    exit 1
+  fi
 
-            if [ ! -d "$SOURCE_DIR" ]; then
-              echo "ERROR: Source directory not found: $SOURCE_DIR"
-              exit 1
-            fi
+  echo "ZIP package created:"
+  ls -lh "$ZIP_FILE"
 
-            rm -rf "$PACKAGE_DIR" "$ZIP_FILE"
-            mkdir -p "$PACKAGE_DIR"
+  # Deploy code to existing AWS Lambda function
+  echo "Deploying code to AWS Lambda: ${FUNCTION_NAME}"
 
-            # Install dependencies when requirements.txt exists.
-            if [ -f "$SOURCE_DIR/requirements.txt" ]; then
-              python -m pip install \
-                -r "$SOURCE_DIR/requirements.txt" \
-                -t "$PACKAGE_DIR"
-            fi
+  aws lambda update-function-code \
+    --function-name "$FUNCTION_NAME" \
+    --zip-file "fileb://${ZIP_FILE}" \
+    --region us-east-1
 
-            # Copy application source code.
-            cp -a "$SOURCE_DIR"/. "$PACKAGE_DIR"/
+  # Wait until Lambda finishes updating
+  echo "Waiting for Lambda update to complete..."
 
-            # Do not include the dependency manifest in the Lambda package.
-            rm -f "$PACKAGE_DIR/requirements.txt"
+  aws lambda wait function-updated-v2 \
+    --function-name "$FUNCTION_NAME" \
+    --region us-east-1
 
-            # Create ZIP with handler files at the package root.
-            cd "$PACKAGE_DIR"
-            zip -qr "$ZIP_FILE" .
+  # Verify deployment
+  local UPDATE_STATUS
 
-            echo "Deploying $FUNCTION_NAME"
+  UPDATE_STATUS=$(aws lambda get-function-configuration \
+    --function-name "$FUNCTION_NAME" \
+    --region us-east-1 \
+    --query 'LastUpdateStatus' \
+    --output text)
 
-            aws lambda update-function-code \
-              --function-name "$FUNCTION_NAME" \
-              --zip-file "fileb://$ZIP_FILE"
+  if [ "$UPDATE_STATUS" != "Successful" ]; then
+    echo "ERROR: Deployment failed for ${FUNCTION_NAME}"
+    exit 1
+  fi
 
-            aws lambda wait function-updated-v2 \
-              --function-name "$FUNCTION_NAME"
-
-            echo "Successfully updated $FUNCTION_NAME"
-          }
-
-          deploy_lambda \
-            "event-driven-dev-orders" \
-            "application/orders"
-
-          deploy_lambda \
-            "event-driven-dev-inventory" \
-            "application/inventory"
-
-          deploy_lambda \
-            "event-driven-dev-notifications" \
-            "application/notifications"
-
-      - name: Verify Lambda deployments
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          for FUNCTION_NAME in \
-            event-driven-dev-orders \
-            event-driven-dev-inventory \
-            event-driven-dev-notifications
-          do
-            echo "Checking $FUNCTION_NAME"
-
-            aws lambda get-function-configuration \
-              --function-name "$FUNCTION_NAME" \
-              --query '{Name:FunctionName,Runtime:Runtime,State:State,LastUpdateStatus:LastUpdateStatus}' \
-              --output table
-
-            STATUS=$(aws lambda get-function-configuration \
-              --function-name "$FUNCTION_NAME" \
-              --query 'LastUpdateStatus' \
-              --output text)
-
-            if [ "$STATUS" != "Successful" ]; then
-              echo "Deployment verification failed for $FUNCTION_NAME"
-              exit 1
-            fi
-          done
-
-          echo "All Lambda deployments verified successfully."
+  echo "SUCCESS: ${FUNCTION_NAME} deployed successfully."
+}
