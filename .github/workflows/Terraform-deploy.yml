@@ -1,0 +1,82 @@
+
+name: Terraform Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan_run_id:
+        description: "GitHub Actions run ID that generated the Terraform plan"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+  actions: read
+
+concurrency:
+  group: terraform-event-driven
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Terraform Apply
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Verify plan run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPOSITORY/actions/runs/$PLAN_RUN_ID" \
+            --jq 'select(
+              .head_branch == "main" and
+              .event == "workflow_dispatch" and
+              .status == "completed" and
+              .conclusion == "success" and
+              .path == ".github/workflows/terraform-plan.yml"
+            )' > plan-run.json
+
+          test -s plan-run.json || {
+            echo "Invalid or unsuccessful Terraform Plan run."
+            exit 1
+          }
+
+          echo "PLAN_SHA=$(jq -r '.head_sha' plan-run.json)" >> "$GITHUB_ENV"
+
+      - name: Checkout exact planned commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PLAN_SHA }}
+
+      - name: Download Terraform Plan
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-plan
+          path: terraform
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.plan_run_id }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Terraform Init
+        working-directory: terraform
+        run: terraform init
+
+      - name: Terraform Apply
+        working-directory: terraform
+        run: terraform apply -auto-approve tfplan
