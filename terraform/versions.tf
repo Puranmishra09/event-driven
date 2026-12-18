@@ -6,11 +6,16 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.7"
+    }
   }
 
-  # The S3 bucket must exist before terraform init.
+  # Partial S3 backend configuration. The bucket is created separately
+  # by bootstrap/ so the backend exists before terraform init.
   backend "s3" {
-    key          = "bedrock-learning/terraform.tfstate"
+    key          = "bedrock-serverless-api/terraform.tfstate"
     encrypt      = true
     use_lockfile = true
   }

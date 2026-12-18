@@ -1,175 +1,231 @@
-# Bedrock + Terraform + GitHub Actions (OIDC)
+# Amazon Bedrock serverless chat API
 
-This learning project adds permission to invoke one Amazon Bedrock foundation model
-to an **existing GitHub Actions IAM role**, then runs a small Python test using
-the runner's temporary OIDC credentials.
+Terraform + GitHub Actions OIDC + API Gateway HTTP API + Lambda + Amazon Bedrock.
 
-It does not create EC2, Lambda, OpenSearch, a VPC, or a Bedrock provisioned
-throughput resource. Bedrock on-demand inference can still incur token charges.
-Check your AWS Free account plan restrictions, credits, model availability, and
-regional pricing before running the workflow.
+## What this deploys
 
-## Important design notes
+- API Gateway HTTP API with `POST /chat`.
+- IAM (`AWS_IAM`) authorization on the API route: callers must sign requests
+  with AWS Signature Version 4.
+- Python 3.13 Lambda function.
+- Lambda execution role with only CloudWatch logging and
+  `bedrock:InvokeModel` for the configured foundation model.
+- CloudWatch log group with 7-day retention.
+- API Gateway throttling and Lambda reserved concurrency as traffic guardrails.
+- No EC2, VPC, NAT Gateway, OpenSearch, database, custom domain, or provisioned
+  Bedrock throughput.
 
-- GitHub Actions authenticates to AWS using OIDC; do not add AWS access keys.
-- Terraform adds an inline policy to the existing role named in
-  `AWS_GITHUB_ROLE_NAME`.
-- The role's OIDC trust policy is not created or changed by this project.
-- The S3 state bucket is a prerequisite and must be created separately.
-- The workflow is manual (`workflow_dispatch`) to avoid accidental invocations.
-- The default model is `amazon.nova-lite-v1:0` in `us-east-1`. Confirm it is
-  available to your account in that region before running.
-- Terraform's S3 lockfile feature requires a sufficiently recent Terraform CLI
-  (this project requires 1.10+).
+The foundation model itself is an AWS-managed service; Terraform grants the
+Lambda permission to invoke it. It does not provision model hardware.
 
-## 1. Prerequisites
+## Free account plan and credits
 
-You need:
-1. An AWS account and an existing GitHub Actions OIDC IAM role.
-2. Terraform 1.10+ and AWS CLI locally (optional but useful).
-3. A globally unique S3 bucket name for Terraform state.
-4. Permission for the GitHub Actions role to read/write the state bucket and
-   manage the inline policy on itself.
+AWS's current supported-services list includes API Gateway, Bedrock,
+CloudWatch/CloudWatch Logs, IAM, Lambda, and S3 on the Free account plan.
+Multi-Region and cross-Region features are not supported on that plan. This
+project uses one region (`us-east-1`) and a direct in-region foundation model
+ID, not a cross-Region inference profile.
 
-The GitHub role needs at least:
-- `iam:GetRole`
-- `iam:GetRolePolicy`
-- `iam:PutRolePolicy`
-- `iam:DeleteRolePolicy`
-- `iam:ListRolePolicies`
-- `s3:ListBucket` on the state bucket
-- `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` for the state and
-  `.tflock` objects under the configured state key
-- Any permissions required by your organization's OIDC setup
+Free account plan access does not mean every request is free. Bedrock model
+inference is usage-priced. Review model pricing, account credit eligibility,
+and the Billing console before testing. Credits are not a hard spending cap.
+API throttling and Lambda reserved concurrency reduce accidental traffic but
+do not guarantee a maximum bill.
 
-An administrator may need to grant these permissions. AWS IAM policies,
-permission boundaries, or organization SCPs can still deny the operation.
+Official references:
+- Free-plan supported services:
+  https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.html
+- Free Tier FAQ and account-plan rules:
+  https://aws.amazon.com/free/free-tier-faqs/
+- Bedrock pricing:
+  https://aws.amazon.com/bedrock/pricing/
+- API Gateway IAM authorization:
+  https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-access-control-iam.html
 
-## 2. Create the S3 backend bucket once
+## Prerequisites
 
-Choose a globally unique bucket name. Example below is a placeholder; replace it.
+- Existing GitHub Actions OIDC connection to AWS.
+- Existing GitHub OIDC IAM role ARN.
+- Terraform CLI 1.10 or newer.
+- AWS CLI locally for the one-time backend bootstrap.
+- Permission for the GitHub OIDC role to manage the resources described in
+  `ci/README.md`.
+- Bedrock model available in `us-east-1`; accept any model terms/access prompts
+  in the Bedrock console before invocation.
 
-For `us-east-1`:
+## 1. Create the Terraform state bucket (one time)
 
-```bash
-aws s3api create-bucket \
-  --bucket YOUR-UNIQUE-TF-STATE-BUCKET \
-  --region us-east-1
+The S3 backend bucket must exist before the main Terraform project can init.
+Use an AWS identity with permission to create S3 buckets. Pick a globally
+unique name and run from the repository root:
 
-aws s3api put-public-access-block \
-  --bucket YOUR-UNIQUE-TF-STATE-BUCKET \
-  --public-access-block-configuration \
-  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-
-aws s3api put-bucket-versioning \
-  --bucket YOUR-UNIQUE-TF-STATE-BUCKET \
-  --versioning-configuration Status=Enabled
-
-aws s3api put-bucket-encryption \
-  --bucket YOUR-UNIQUE-TF-STATE-BUCKET \
-  --server-side-encryption-configuration \
-  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+```powershell
+cd bootstrap
+terraform init
+terraform apply -var="state_bucket_name=YOUR-GLOBALLY-UNIQUE-BUCKET-NAME"
 ```
 
-The commands above create a billable S3 bucket, although storage for a tiny state
-file is usually small. Do not delete the bucket while Terraform state is needed.
+Record the output bucket name. This bucket is deliberately separate from the
+main stack, so destroying the app will not destroy its state storage.
 
-## 3. Configure GitHub repository variables
+The state bucket uses public-access blocking, versioning, and SSE-S3 encryption.
+S3 storage and requests can incur small charges. Do not delete the bucket until
+the main stack has been destroyed and you no longer need its state/history.
+
+## 2. Configure GitHub repository variables
 
 In GitHub:
 `Settings -> Secrets and variables -> Actions -> Variables`
 
-Create these repository variables:
+Create:
 
 | Variable | Value |
 |---|---|
-| `AWS_ROLE_TO_ASSUME` | Full ARN of the existing OIDC role, e.g. `arn:aws:iam::123456789012:role/GitHubActionsRole` |
-| `AWS_GITHUB_ROLE_NAME` | Role name only, e.g. `GitHubActionsRole` |
-| `TF_STATE_BUCKET` | Your S3 state bucket name |
+| `AWS_ROLE_TO_ASSUME` | Full ARN of your existing GitHub OIDC role, e.g. `arn:aws:iam::123456789012:role/GitHubActionsRole` |
+| `TF_STATE_BUCKET` | Exact S3 state bucket name created above |
 
-These are variables, not secrets. No AWS access key secrets are required.
+No AWS access-key secrets are required. Keep the OIDC trust policy restricted
+to your repository and deployment branch. The GitHub role is the Terraform
+deployer; the Lambda execution role is a separate role created by Terraform.
 
-Ensure the role's OIDC trust policy restricts the `sub` claim to your repository
-and intended branch/environment. Do not trust all GitHub repositories.
+See `ci/README.md` for the deployment permissions required by the existing role.
 
-## 4. Push the repository
+## 3. Check model access
 
-Keep the directory structure:
+In the AWS console, open Amazon Bedrock in `us-east-1`. Confirm that
+`amazon.nova-lite-v1:0` is available to your account and complete any model
+access or terms prompts. Do not configure cross-Region inference.
 
-```text
-.github/workflows/deploy.yml
-terraform/versions.tf
-terraform/provider.tf
-terraform/variables.tf
-terraform/main.tf
-terraform/outputs.tf
-app/chatbot.py
-app/requirements.txt
-```
+## 4. Deploy through GitHub Actions
 
-Commit and push to the branch allowed by your OIDC trust policy.
+Push this repository to the branch allowed by your OIDC trust policy.
 
-## 5. Run the workflow
+Open:
+`GitHub -> Actions -> Deploy Bedrock serverless API -> Run workflow`
 
-In GitHub:
-`Actions -> Deploy Bedrock learning project -> Run workflow`
+The workflow always runs Terraform init, format, validate, and plan.
+It uploads the plan as a short-lived artifact. **Leave `confirm_apply` unchecked
+for a plan-only run.** Review the plan. Run the workflow again with
+`confirm_apply` checked only when you are ready to create the resources.
 
-Inspect the Terraform plan in the Actions log. It should add one inline IAM
-role policy. It should not create infrastructure resources.
+The workflow does not invoke Bedrock, so deployment itself does not spend model
+tokens. The first API request does.
 
-The final step makes one short Bedrock inference request. That request may incur
-charges and requires model access in your account.
-
-## 6. Run locally (optional)
-
-After the workflow has successfully added the policy, configure local AWS
-credentials using a suitable IAM identity that has `bedrock:InvokeModel` for
-the selected model. Then:
-
-```bash
-python -m pip install -r app/requirements.txt
-AWS_REGION=us-east-1 python app/chatbot.py "What is Amazon Bedrock?"
-```
-
-On Windows PowerShell:
+After apply, the workflow prints the API URL. Terraform output can also be read
+from a local checkout after configuring the same backend:
 
 ```powershell
-python -m pip install -r app/requirements.txt
-$env:AWS_REGION = "us-east-1"
-python app/chatbot.py "What is Amazon Bedrock?"
-```
-
-## 7. Cleanup
-
-To remove the inline policy, run Terraform destroy using the same backend and
-the same role name/region variables. For example, locally with credentials
-that have the required IAM permissions:
-
-```bash
 cd terraform
-terraform init -backend-config="bucket=YOUR-UNIQUE-TF-STATE-BUCKET"
-terraform destroy -var="github_actions_role_name=YOUR_ROLE_NAME"
+terraform init -backend-config="bucket=YOUR-BUCKET" -backend-config="region=us-east-1"
+terraform output -raw api_url
 ```
 
-Keep the S3 bucket and state file until cleanup has completed. The S3 backend
-bucket is not managed by this Terraform project and is not removed by destroy.
+## 5. Give your API caller permission
+
+The route uses IAM authorization, not public unauthenticated access. The IAM
+identity used by your client must have `execute-api:Invoke` on the exact ARN
+returned by:
+
+```powershell
+terraform output -raw api_invoke_arn
+```
+
+Attach a policy like this to the IAM user/role you use for local testing,
+replacing the resource with the exact output ARN:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "execute-api:Invoke",
+    "Resource": "PASTE_EXACT_api_invoke_arn_OUTPUT_HERE"
+  }]
+}
+```
+
+Do not grant `execute-api:Invoke` to `*` or make the route public.
+
+## 6. Invoke the API from Windows PowerShell
+
+From the repository root:
+
+```powershell
+python -m pip install -r client/requirements.txt
+
+$env:AWS_REGION = "us-east-1"
+$env:BEDROCK_API_URL = "PASTE_API_URL_OUTPUT_HERE"
+
+python client/invoke.py --prompt "Explain Amazon Bedrock in simple terms."
+```
+
+The client uses your normal AWS credential chain and signs the request with
+SigV4. Configure credentials using an IAM role/profile with the invoke policy.
+Do not paste AWS access keys into source files or GitHub.
+
+Expected response shape:
+
+```json
+{
+  "answer": "Amazon Bedrock is ...",
+  "model_id": "amazon.nova-lite-v1:0",
+  "usage": {
+    "inputTokens": 10,
+    "outputTokens": 50
+  }
+}
+```
+
+Exact token counts and wording will vary.
+
+## 7. Cost and safety controls
+
+- One region only: `us-east-1`.
+- Direct model invocation, no cross-Region inference.
+- IAM-protected API (SigV4 required).
+- API Gateway default route throttle: 2 requests/second, burst 3.
+- Lambda reserved concurrency: 2.
+- Maximum prompt length: 4,000 characters.
+- Maximum model output: 300 tokens.
+- Lambda logs retained for 7 days.
+- No VPC/NAT, EC2, OpenSearch, database, custom domain, or provisioned throughput.
+- No Bedrock call runs during Terraform deployment.
+
+These controls reduce accidental usage but are not a hard spending cap. Set
+billing alerts or project spend controls in AWS where available, and inspect
+the Billing/credits dashboard after tests. Bedrock inference charges depend on
+model and token usage.
+
+## 8. Destroy the application
+
+Use the same backend bucket and AWS region. From a local checkout with AWS
+credentials that have Terraform deployment permissions:
+
+```powershell
+cd terraform
+terraform init -backend-config="bucket=YOUR-BUCKET" -backend-config="region=us-east-1"
+terraform destroy
+```
+
+Review the destroy plan and confirm. This removes the API, Lambda function,
+Lambda execution role/policies, and Lambda log group.
+
+The separately bootstrapped S3 state bucket is not removed. Keep it until
+`terraform destroy` completes successfully. If you also want to remove the
+state bucket, first ensure the state is no longer needed, then empty and delete
+it separately.
 
 ## Troubleshooting
 
-- `AccessDenied` on `iam:PutRolePolicy`: the GitHub role needs permission to
-  manage its inline policy; ask an administrator to grant it.
-- `AccessDenied` on S3: check the bucket name, region, bucket policy, and role
-  permissions for state and lockfile objects.
-- `AssumeRoleWithWebIdentity` fails: check the OIDC provider, trust policy,
-  repository/branch `sub`, and `id-token: write`.
-- Model access or validation error: verify the model is available to your
-  account in `us-east-1`, any required model terms are accepted, and the model
-  ID is correct.
-- Bedrock `AccessDenied`: check IAM policy, permission boundary, SCP, region,
-  and model resource ARN.
-
-## Cost safety
-
-No hard spending cap is created by this repository. Bedrock inference is
-usage-priced, and AWS credits have eligibility and expiration terms. Set billing
-alerts separately, keep prompts/output small, and review actual charges.
+- `AccessDenied` from API Gateway: add `execute-api:Invoke` to the identity
+  whose credentials the client uses, scoped to the Terraform output ARN.
+- `403` from API Gateway: confirm the client uses SigV4, service name
+  `execute-api`, the correct region, and an IAM identity with invoke permission.
+- Bedrock `AccessDenied`: verify the model is available in this region, model
+  terms/access are accepted, and Lambda's role policy is present. Also check
+  account-level restrictions and service control policies.
+- `ValidationException` or model-not-found: confirm model ID and region.
+- Terraform `iam:PassRole` denied: grant the GitHub OIDC deployer permission to
+  pass only the `${project_name}-lambda-exec` role to `lambda.amazonaws.com`.
+- Terraform S3 lock errors: ensure the deployer can read/write/delete the
+  `.tflock` object under the configured state key.
