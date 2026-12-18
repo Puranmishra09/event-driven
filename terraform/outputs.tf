@@ -1,12 +1,14 @@
-output "api_endpoint" {
-  description = "Base URL for the order API."
-  value       = module.api_gateway.api_endpoint
+output "bedrock_model_id" {
+  description = "Foundation model ID used by the application."
+  value       = var.model_id
 }
 
-output "orders_table_name" {
-  value = module.dynamodb.table_name
+output "bedrock_region" {
+  description = "AWS region used by the application."
+  value       = var.aws_region
 }
 
-output "event_bus_name" {
-  value = module.eventbridge.event_bus_name
+output "bedrock_policy_name" {
+  description = "Inline policy added to the existing GitHub Actions role."
+  value       = aws_iam_role_policy.bedrock_invoke.name
 }

@@ -1,58 +1,18 @@
-locals {
-  name = "${var.project_name}-${var.environment}"
-}
+# Adds a narrowly scoped inline policy to your EXISTING GitHub Actions role.
+# Terraform does not create or modify the role's OIDC trust relationship.
+resource "aws_iam_role_policy" "bedrock_invoke" {
+  name = "bedrock-learning-invoke-policy"
+  role = var.github_actions_role_name
 
-module "dynamodb" {
-  source     = "./modules/dynamodb"
-  table_name = var.orders_table_name
-}
-
-module "sqs" {
-  source = "./modules/sqs"
-  name   = local.name
-}
-
-module "eventbridge" {
-  source                  = "./modules/eventbridge"
-  name                    = local.name
-  inventory_queue_arn     = module.sqs.inventory_queue_arn
-  notification_queue_arn  = module.sqs.notification_queue_arn
-  inventory_queue_url     = module.sqs.inventory_queue_url
-  notification_queue_url  = module.sqs.notification_queue_url
-}
-
-module "iam" {
-  source                  = "./modules/iam"
-  name                    = local.name
-  table_arn               = module.dynamodb.table_arn
-  event_bus_arn           = module.eventbridge.event_bus_arn
-  inventory_queue_arn     = module.sqs.inventory_queue_arn
-  notification_queue_arn  = module.sqs.notification_queue_arn
-}
-
-module "lambda" {
-  source                  = "./modules/lambda"
-  orders_source_dir        = "${path.root}/../application/orders"
-  inventory_source_dir     = "${path.root}/../application/inventory"
-  notifications_source_dir = "${path.root}/../application/notifications"
-  name                    = local.name
-  execution_role_arns     = module.iam.execution_role_arns
-  orders_table_name       = module.dynamodb.table_name
-  event_bus_name          = module.eventbridge.event_bus_name
-  inventory_queue_arn     = module.sqs.inventory_queue_arn
-  notification_queue_arn  = module.sqs.notification_queue_arn
-}
-
-module "api_gateway" {
-  source                  = "./modules/api_gateway"
-  name                    = local.name
-  orders_lambda_arn       = module.lambda.orders_lambda_arn
-  orders_lambda_invoke_arn = module.lambda.orders_lambda_invoke_arn
-}
-
-module "monitoring" {
-  source                  = "./modules/monitoring"
-  name                    = local.name
-  inventory_dlq_name      = module.sqs.inventory_dlq_name
-  notification_dlq_name   = module.sqs.notification_dlq_name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "InvokeSelectedBedrockModel"
+        Effect   = "Allow"
+        Action   = ["bedrock:InvokeModel"]
+        Resource = "arn:${data.aws_partition.current.partition}:bedrock:${var.aws_region}::foundation-model/${var.model_id}"
+      }
+    ]
+  })
 }

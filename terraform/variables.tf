@@ -1,23 +1,16 @@
 variable "aws_region" {
-  description = "AWS region for the application."
+  description = "AWS region containing the Bedrock model."
   type        = string
   default     = "us-east-1"
 }
 
-variable "project_name" {
-  description = "Prefix used for resource names."
+variable "github_actions_role_name" {
+  description = "Name of the existing IAM role assumed by GitHub Actions through OIDC."
   type        = string
-  default     = "event-driven"
 }
 
-variable "environment" {
-  description = "Deployment environment."
+variable "model_id" {
+  description = "Bedrock foundation model ID available in the selected region."
   type        = string
-  default     = "dev"
-}
-
-variable "orders_table_name" {
-  description = "DynamoDB table name."
-  type        = string
-  default     = "event-driven-orders"
+  default     = "amazon.nova-lite-v1:0"
 }

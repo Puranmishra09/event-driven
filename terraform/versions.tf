@@ -4,11 +4,14 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.0"
     }
-    archive = {
-      source  = "hashicorp/archive"
-      version = "~> 2.7"
-    }
+  }
+
+  # The S3 bucket must exist before terraform init.
+  backend "s3" {
+    key          = "bedrock-learning/terraform.tfstate"
+    encrypt      = true
+    use_lockfile = true
   }
 }
