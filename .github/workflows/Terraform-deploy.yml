@@ -1,4 +1,4 @@
-
+```yaml
 name: Terraform Deploy
 
 on:
@@ -25,8 +25,28 @@ jobs:
     environment: production
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Validate required configuration
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$AWS_ROLE_ARN" ]; then
+            echo "ERROR: AWS_ROLE_ARN secret is missing."
+            exit 1
+          fi
+
+          if [ -z "$TF_STATE_BUCKET" ]; then
+            echo "ERROR: TF_STATE_BUCKET variable is missing."
+            exit 1
+          fi
+
+          if ! [[ "$PLAN_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Invalid Plan Run ID."
+            exit 1
+          fi
 
       - name: Validate Terraform Plan run
         env:
@@ -36,8 +56,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Validating Terraform Plan run: $PLAN_RUN_ID"
-
           gh api "repos/$REPOSITORY/actions/runs/$PLAN_RUN_ID" \
             > plan-run.json
 
@@ -46,27 +64,20 @@ jobs:
             .event == "workflow_dispatch" and
             .status == "completed" and
             .conclusion == "success" and
-            (.path | split("@")[0] == ".github/workflows/Terraform_plan.yml")
+            (.path | split("@")[0] == ".github/workflows/terraform-plan.yml")
           ' plan-run.json > /dev/null || {
-            echo "Invalid or unsuccessful Terraform Plan run."
-            cat plan-run.json
+            echo "ERROR: Invalid or unsuccessful Terraform Plan run."
             exit 1
           }
 
           echo "PLAN_SHA=$(jq -r '.head_sha' plan-run.json)" >> "$GITHUB_ENV"
 
-          echo "Terraform Plan run validated successfully."
+          echo "Terraform Plan run validated."
 
-      - name: Verify source commit
-        run: |
-          if [ "$GITHUB_SHA" != "$PLAN_SHA" ]; then
-            echo "ERROR: Repository has changed since Terraform Plan."
-            echo "Plan commit: $PLAN_SHA"
-            echo "Deploy commit: $GITHUB_SHA"
-            exit 1
-          fi
-
-          echo "Source commit matches Terraform Plan."
+      - name: Checkout exact Plan commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PLAN_SHA }}
 
       - name: Download Terraform Plan artifact
         uses: actions/download-artifact@v4
@@ -80,18 +91,21 @@ jobs:
       - name: Verify Terraform Plan file
         working-directory: terraform
         run: |
+          set -euo pipefail
+
           if [ ! -s tfplan ]; then
             echo "ERROR: Terraform plan file is missing or empty."
             exit 1
           fi
 
-          echo "Terraform plan file found."
+          echo "Terraform plan artifact found."
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
+          role-session-name: GitHubActionsTerraformDeploy
 
       - name: Verify AWS identity
         run: aws sts get-caller-identity
@@ -103,22 +117,13 @@ jobs:
 
       - name: Terraform Init
         working-directory: terraform
-        run: terraform init -reconfigure
-        
-      - name: Package Lambda functions
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
         run: |
-          cd application
-
-          mkdir -p ../terraform/modules/lambda
-
-          cd orders
-          zip -r ../../terraform/modules/lambda/orders.zip .
-
-          cd ../inventory
-          zip -r ../../terraform/modules/lambda/inventory.zip .
-
-          cd ../notifications
-          zip -r ../../terraform/modules/lambda/notifications.zip .
+          terraform init \
+            -reconfigure \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="region=us-east-1"
 
       - name: Terraform Apply
         working-directory: terraform
@@ -127,3 +132,4 @@ jobs:
       - name: Terraform Outputs
         working-directory: terraform
         run: terraform output
+```
