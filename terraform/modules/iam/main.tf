@@ -47,13 +47,13 @@ resource "aws_iam_role_policy" "orders" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect = "Allow"
-        Action = ["dynamodb:PutItem"]
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
         Resource = var.table_arn
       },
       {
-        Effect = "Allow"
-        Action = ["events:PutEvents"]
+        Effect   = "Allow"
+        Action   = ["events:PutEvents"]
         Resource = var.event_bus_arn
       }
     ]
@@ -66,8 +66,8 @@ resource "aws_iam_role_policy" "inventory" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect = "Allow"
-      Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+      Effect   = "Allow"
+      Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
       Resource = var.inventory_queue_arn
     }]
   })
@@ -79,8 +79,8 @@ resource "aws_iam_role_policy" "notifications" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect = "Allow"
-      Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+      Effect   = "Allow"
+      Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
       Resource = var.notification_queue_arn
     }]
   })

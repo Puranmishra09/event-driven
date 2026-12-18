@@ -1,7 +1,7 @@
 locals {
-  function_name = "${var.project_name}-chat"
+  function_name  = "${var.project_name}-chat"
   log_group_name = "/aws/lambda/${local.function_name}"
-  model_arn = "arn:${data.aws_partition.current.partition}:bedrock:${var.aws_region}::foundation-model/${var.bedrock_model_id}"
+  model_arn      = "arn:${data.aws_partition.current.partition}:bedrock:${var.aws_region}::foundation-model/${var.bedrock_model_id}"
 }
 
 # Lambda execution role. This is separate from the existing GitHub Actions
@@ -12,9 +12,9 @@ resource "aws_iam_role" "lambda_execution" {
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect = "Allow"
+      Effect    = "Allow"
       Principal = { Service = "lambda.amazonaws.com" }
-      Action = "sts:AssumeRole"
+      Action    = "sts:AssumeRole"
     }]
   })
 
