@@ -42,7 +42,7 @@ resource "aws_lambda_function" "orders" {
 
   environment {
     variables = {
-      ORDERS_TABLE = var.orders_table_name
+      ORDERS_TABLE   = var.orders_table_name
       EVENT_BUS_NAME = var.event_bus_name
     }
   }
