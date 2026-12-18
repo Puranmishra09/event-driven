@@ -11,12 +11,3 @@ terraform {
       version = "~> 2.7"
     }
   }
-
-  # Partial S3 backend configuration. The bucket is created separately
-  # by bootstrap/ so the backend exists before terraform init.
-  backend "s3" {
-    key          = "bedrock-serverless-api/terraform.tfstate"
-    encrypt      = true
-    use_lockfile = true
-  }
-}
